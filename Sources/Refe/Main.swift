@@ -1,10 +1,20 @@
 import AppKit
 import SwiftUI
 import RefeCore
+#if REFE_SPARKLE
+import Sparkle
+#endif
 
 @main
 struct RefeApp: App {
     @StateObject private var store = Store()
+    #if REFE_SPARKLE
+    // A packaged build owns one updater. Initialize it only on explicit user action.
+    @MainActor private static let updates = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
+    )
+    #endif
+
     var body: some Scene {
         Window("Refe", id: "refe") {
             Root()
@@ -25,6 +35,12 @@ struct RefeApp: App {
         }
         .defaultSize(width: 1160, height: 760)
         .commands {
+            #if REFE_SPARKLE
+            CommandGroup(after: .appInfo) {
+                Button("Buscar actualizaciones…") { Self.updates.checkForUpdates(nil) }
+                    .disabled(store.busy || store.editing != nil)
+            }
+            #endif
             CommandGroup(replacing: .newItem) {
                 Button("Crear biblioteca…") { store.choose(create: true) }.keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Abrir biblioteca…") { store.choose(create: false) }.keyboardShortcut("o")
