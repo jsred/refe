@@ -87,3 +87,25 @@ private func temporaryRoot() -> URL {
     item.trashed = true
     await #expect(throws: ExportError.empty) { try await library.export([item], to: folder) }
 }
+
+@Test @MainActor func filesystemChangesWakeTheLibrary() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = Library(at: root)
+    try await library.open(create: true)
+    var received: LibraryWatcher.Changes = []
+    let watcher = try #require(LibraryWatcher(root: library.root, ignoreSelf: false) { changes in
+        received.formUnion(changes)
+    })
+    defer { withExtendedLifetime(watcher) {} }
+    // Allow the file events daemon to flush any setup events before the actual test.
+    try await Task.sleep(for: .seconds(1))
+    received = []
+    try sample().write(to: root.appendingPathComponent("Images/test.png"))
+    for _ in 0..<50 where !received.contains(.images) { try await Task.sleep(for: .milliseconds(100)) }
+    #expect(received == .images)
+    received = []
+    try Data("{}".utf8).write(to: root.appendingPathComponent("Metadata/test.json"), options: .atomic)
+    for _ in 0..<50 where !received.contains(.metadata) { try await Task.sleep(for: .milliseconds(100)) }
+    #expect(received.contains(.metadata))
+}

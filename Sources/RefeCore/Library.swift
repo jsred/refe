@@ -18,9 +18,13 @@ public struct Reference: Codable, Identifiable, Hashable, Sendable {
     public var revision = UUID()
 
     public func matches(_ query: String) -> Bool {
-        let text = ([title, notes, source] + tags).joined(separator: " ")
-        return query.split(whereSeparator: { $0.isWhitespace }).allSatisfy {
-            text.localizedStandardContains(String($0))
+        matches(terms: query.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+    }
+
+    public func matches(terms: [String]) -> Bool {
+        terms.allSatisfy { term in
+            title.localizedStandardContains(term) || notes.localizedStandardContains(term)
+                || source.localizedStandardContains(term) || tags.contains { $0.localizedStandardContains(term) }
         }
     }
 
@@ -59,7 +63,6 @@ public actor Library {
     private var images: URL { root.appendingPathComponent("Images", isDirectory: true) }
     private var metadata: URL { root.appendingPathComponent("Metadata", isDirectory: true) }
     private let fm = FileManager.default
-    private var cache: [URL: (Date, Reference)] = [:]
 
     public init(at folder: URL) {
         root = folder.standardizedFileURL.resolvingSymlinksInPath()
@@ -88,8 +91,8 @@ public actor Library {
         metadata.appendingPathComponent(id + ".json")
     }
 
-    private func decode(_ url: URL) throws -> Reference {
-        let ref = try JSONDecoder().decode(Reference.self, from: Data(contentsOf: url))
+    private func decode(_ url: URL, using decoder: JSONDecoder = JSONDecoder()) throws -> Reference {
+        let ref = try decoder.decode(Reference.self, from: Data(contentsOf: url))
         guard ref.id.count == 64, ref.id.allSatisfy(\.isHexDigit),
               url.lastPathComponent == ref.id + ".json",
               ref.fileName.hasPrefix(ref.id + "."), !ref.fileName.contains("/"),
@@ -100,39 +103,39 @@ public actor Library {
 
     public func scan() throws -> Snapshot {
         try open()
-        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .ubiquitousItemDownloadingStatusKey,
-                                        .ubiquitousItemHasUnresolvedConflictsKey, .isSymbolicLinkKey]
-        let files = try fm.contentsOfDirectory(at: metadata, includingPropertiesForKeys: Array(keys))
-        var result = Snapshot()
-        var fresh: [URL: (Date, Reference)] = [:]
-        for url in files {
-            if url.lastPathComponent.hasSuffix(".json.icloud") {
-                let actual = metadata.appendingPathComponent(String(url.lastPathComponent.dropFirst().dropLast(7)))
-                try? fm.startDownloadingUbiquitousItem(at: actual)
-                result.pending += 1
-                continue
-            }
-            guard url.pathExtension == "json" else { continue }
-            do {
-                let values = try url.resourceValues(forKeys: keys)
-                guard values.isSymbolicLink != true else { throw LibraryError.invalidRecord }
-                if values.ubiquitousItemDownloadingStatus == .notDownloaded {
-                    try fm.startDownloadingUbiquitousItem(at: url)
-                    result.pending += 1
-                    continue
-                }
-                if values.ubiquitousItemHasUnresolvedConflicts == true { result.unreadable += 1 }
-                let item: Reference
-                if let (stamp, existing) = cache[url], stamp == values.contentModificationDate {
-                    item = existing
-                } else {
-                    item = try decode(url)
-                }
-                if let date = values.contentModificationDate { fresh[url] = (date, item) }
-                result.items.append(item)
-            } catch { result.unreadable += 1 }
+        let directory = metadata
+        var keys: Set<URLResourceKey> = [.isSymbolicLinkKey]
+        if fm.isUbiquitousItem(at: directory) {
+            keys.formUnion([.ubiquitousItemDownloadingStatusKey, .ubiquitousItemHasUnresolvedConflictsKey])
         }
-        cache = fresh
+        // Keep file URLs and their resource caches alive for one record at a time.
+        let names = try fm.contentsOfDirectory(atPath: directory.path)
+        var result = Snapshot()
+        result.items.reserveCapacity(names.count)
+        let decoder = JSONDecoder()
+        for name in names {
+            autoreleasepool {
+                if name.hasPrefix("."), name.hasSuffix(".json.icloud") {
+                    let actual = directory.appendingPathComponent(String(name.dropFirst().dropLast(7)))
+                    try? fm.startDownloadingUbiquitousItem(at: actual)
+                    result.pending += 1
+                    return
+                }
+                guard name.hasSuffix(".json") else { return }
+                let url = directory.appendingPathComponent(name)
+                do {
+                    let values = try url.resourceValues(forKeys: keys)
+                    guard values.isSymbolicLink != true else { throw LibraryError.invalidRecord }
+                    if values.ubiquitousItemDownloadingStatus == .notDownloaded {
+                        try fm.startDownloadingUbiquitousItem(at: url)
+                        result.pending += 1
+                        return
+                    }
+                    if values.ubiquitousItemHasUnresolvedConflicts == true { result.unreadable += 1 }
+                    result.items.append(try decode(url, using: decoder))
+                } catch { result.unreadable += 1 }
+            }
+        }
         result.items.sort { $0.added > $1.added }
         return result
     }
@@ -172,7 +175,9 @@ public actor Library {
     }
 
     public func add(file: URL) throws -> Reference? {
-        try add(Data(contentsOf: file), title: file.deletingPathExtension().lastPathComponent)
+        try autoreleasepool {
+            try add(Data(contentsOf: file, options: .mappedIfSafe), title: file.deletingPathExtension().lastPathComponent)
+        }
     }
 
     public func update(_ item: Reference) throws -> Reference {
@@ -202,6 +207,5 @@ public actor Library {
         if let issue { throw issue }
         guard let result else { throw LibraryError.missing }
         try result.get()
-        cache[url] = nil
     }
 }

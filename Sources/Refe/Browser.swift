@@ -15,7 +15,7 @@ struct Browser: View {
                     Section("Biblioteca") {
                         ForEach([SectionID.all, .favorites, .untagged, .trash], id: \.self) { filter in
                             Label(filter.title, systemImage: filter.symbol)
-                                .badge(store.items.filter(filter.includes).count).tag(filter)
+                                .badge(store.counts[filter, default: 0]).tag(filter)
                         }
                     }
                     Section("Etiquetas") {

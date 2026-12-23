@@ -38,9 +38,9 @@ enum SectionID: Hashable {
 
 @MainActor final class Store: ObservableObject {
     @Published var library: Library?
-    @Published var items = [Reference]()
-    @Published var section: SectionID? = .all
-    @Published var query = ""
+    private var items = [Reference]()
+    @Published var section: SectionID? = .all { didSet { if section != oldValue { filter() } } }
+    @Published var query = "" { didSet { if query != oldValue { filter() } } }
     @Published var selected: String?
     @Published var message: String?
     @Published var status = ""
@@ -49,14 +49,63 @@ enum SectionID: Hashable {
     @Published var editing: Reference?
     @Published var preview: Reference?
     @Published var refreshID = UUID()
+    private var watcher: LibraryWatcher?
+    private var pending: LibraryWatcher.Changes = []
     private var scanning = false
+    private var scheduled: Task<Void, Never>?
     private let key = "libraryPath"
-    var current: Reference? { items.first { $0.id == selected } }
-    var visible: [Reference] {
-        items.filter { (section ?? .all).includes($0) && $0.matches(query) }
+    private(set) var visible = [Reference]()
+    private(set) var counts = [SectionID: Int]()
+    private(set) var tags = [String]()
+    var current: Reference? {
+        guard let selected else { return nil }
+        return items.first { $0.id == selected }
     }
-    var tags: [String] {
-        Set(items.filter { !$0.trashed }.flatMap(\.tags)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+
+    private func filter() {
+        let terms = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let scope = section ?? .all
+        if terms.isEmpty, scope == .all, counts[.trash] == nil {
+            visible = items
+        } else {
+            visible = items.filter { scope.includes($0) && $0.matches(terms: terms) }
+        }
+    }
+
+    private func rebuild() {
+        objectWillChange.send()
+        var names = Set<String>()
+        counts.removeAll(keepingCapacity: true)
+        for item in items {
+            if item.trashed { counts[.trash, default: 0] += 1; continue }
+            counts[.all, default: 0] += 1
+            if item.favorite { counts[.favorites, default: 0] += 1 }
+            if item.tags.isEmpty { counts[.untagged, default: 0] += 1 }
+            names.formUnion(item.tags)
+        }
+        tags = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        if case .tag(let tag) = section, !names.contains(tag) { section = .all }
+        else { filter() }
+        if let selected, !visible.contains(where: { $0.id == selected }) { self.selected = nil }
+    }
+
+    func becameActive() {
+        if watcher == nil, library != nil { pending = .all }
+        scheduleChanges()
+    }
+
+    // Keep a single pending batch across app deactivation and in-flight writes.
+    private func scheduleChanges() {
+        guard !pending.isEmpty, !busy, !scanning, NSApp.isActive else { return }
+        scheduled?.cancel()
+        scheduled = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard let self, !busy, !scanning, NSApp.isActive else { return }
+            let changes = pending
+            pending = []
+            if changes.contains(.images) { NotificationCenter.default.post(name: .refeImagesChanged, object: nil) }
+            if changes.contains(.metadata) { await refresh() }
+        }
     }
 
     func restore() async {
@@ -92,11 +141,17 @@ enum SectionID: Hashable {
     func connect(_ root: URL, create: Bool) async {
         guard !busy else { return }
         busy = true
-        defer { busy = false }
+        defer { busy = false; scheduleChanges() }
         let next = Library(at: root)
         do {
             if create { try await next.open(create: true) }
+            let observer = LibraryWatcher(root: next.root) { [weak self, weak next] changes in
+                guard let self, let next, self.library === next || self.busy else { return }
+                self.pending.formUnion(changes)
+                self.scheduleChanges()
+            }
             let snapshot = try await next.scan()
+            watcher = observer
             library = next
             selected = nil
             section = .all
@@ -110,23 +165,26 @@ enum SectionID: Hashable {
     }
 
     private func apply(_ snapshot: Snapshot) {
-        if items != snapshot.items { items = snapshot.items }
+        if items != snapshot.items { items = snapshot.items; rebuild() }
         var notices = [String]()
         if snapshot.pending > 0 { notices.append("Descargando \(snapshot.pending) fichas de iCloud") }
         if snapshot.unreadable > 0 { notices.append("Revisá \(snapshot.unreadable) fichas en Metadata con errores o conflictos") }
         let notice = notices.joined(separator: " · ")
         if warning != notice { warning = notice }
-        if let selected, !items.contains(where: { $0.id == selected }) { self.selected = nil }
-        if case .tag(let tag) = section, !tags.contains(tag) { section = .all }
     }
 
     func refresh(manual: Bool = false) async {
         guard let library, !scanning, !busy else { return }
         scanning = true
-        defer { scanning = false }
+        defer { scanning = false; scheduleChanges() }
         do {
             let snapshot = try await library.scan()
-            guard library === self.library, !busy else { return }
+            guard library === self.library else { return }
+            guard !busy else {
+                // A local write started during this scan. Reconcile after it completes.
+                pending.insert(.metadata)
+                return
+            }
             apply(snapshot)
             if manual { refreshID = UUID(); status = "Biblioteca actualizada" }
         } catch {
@@ -155,13 +213,13 @@ enum SectionID: Hashable {
         guard let library, !busy else { return }
         busy = true
         Task {
-            defer { busy = false }
-            var added = 0, duplicates = 0
-            var latest: Reference?
+            defer { busy = false; scheduleChanges() }
+            var duplicates = 0
+            var imported = [Reference]()
             var failures = [String]()
             let total = bytes == nil ? files.count : 1
             for i in 0..<total {
-                status = "Importando \(i+1) de \(total)…"
+                if i % 20 == 0 { status = "Importando \(i+1) de \(total)…" }
                 do {
                     let item: Reference?
                     if let bytes {
@@ -169,15 +227,23 @@ enum SectionID: Hashable {
                     } else {
                         item = try await library.add(file: files[i])
                     }
-                    if let item { latest = item; added += 1 } else { duplicates += 1 }
+                    if let item { imported.append(item) } else { duplicates += 1 }
                 } catch {
                     let name = bytes == nil ? files[i].lastPathComponent : "Portapapeles"
                     failures.append(name + " · " + error.localizedDescription)
                 }
             }
-            do { apply(try await library.scan()) } catch { failures.append(error.localizedDescription) }
-            if let latest { section = .all; query = ""; selected = latest.id }
-            status = "\(added) importadas · \(duplicates) repetidas"
+            if let latest = imported.last {
+                let ids = Set(imported.map(\.id))
+                items.removeAll { ids.contains($0.id) }
+                items.insert(contentsOf: imported.reversed(), at: 0)
+                section = .all
+                query = ""
+                rebuild()
+                selected = latest.id
+            }
+            if duplicates > 0 { NotificationCenter.default.post(name: .refeImagesChanged, object: nil) }
+            status = "\(imported.count) importadas · \(duplicates) repetidas"
             if !failures.isEmpty { message = failures.prefix(5).joined(separator: "\n") }
         }
     }
@@ -186,12 +252,14 @@ enum SectionID: Hashable {
         guard let library, !busy else { return }
         busy = true
         Task {
-            defer { busy = false }
+            defer { busy = false; scheduleChanges() }
             do {
-                _ = try await library.update(item)
+                let saved = try await library.update(item)
                 if dismiss { editing = nil }
-                apply(try await library.scan())
-                if !visible.contains(where: { $0.id == selected }) { selected = nil }
+                if let index = items.firstIndex(where: { $0.id == saved.id }) {
+                    items[index] = saved
+                    rebuild()
+                } else { pending.insert(.metadata) }
                 status = "Cambios guardados"
             } catch {
                 if let snapshot = try? await library.scan() { apply(snapshot) }
@@ -219,7 +287,7 @@ extension Store {
         busy = true
         status = "Exportando…"
         Task {
-            defer { busy = false }
+            defer { busy = false; scheduleChanges() }
             do {
                 try await library.export(selection, to: destination)
                 status = "Exportadas · \(selection.count)"

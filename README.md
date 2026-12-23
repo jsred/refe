@@ -35,8 +35,8 @@ The script builds for the current Mac and signs the app locally. This is a devel
 
 ## Storage and sync
 
-The library contains original files under `Images/` and one JSON record per image under `Metadata/`. SHA-256 content digests identify exact duplicates. The index and thumbnail cache live in memory. Moving an image to Refe’s trash is reversible and does not free disk space.
+The library contains original files under `Images/` and one JSON record per image under `Metadata/`. SHA-256 content digests identify exact duplicates. The index lives in memory. The gallery decodes thumbnails on demand at the display size, up to 512 pixels per side. It releases offscreen images and uses an 8 MiB cache budget, cleared on deactivation. Visible images, previews and the index are separate from that budget. Moving an image to Refe’s trash is reversible and does not free disk space.
 
-On another Mac, wait for iCloud Drive to sync, then use **Abrir biblioteca** to open the same folder. Refe rechecks files while active and on returning to the app. Download originals in Finder for offline access. Keep a separate backup.
+On another Mac, wait for iCloud Drive to sync, then use **Abrir biblioteca** to open the same folder. Refe listens for file changes with FSEvents and batches updates. Changes received while the app is inactive are processed on return. Use **⌘R** to force a fresh scan. Download originals in Finder for offline access. Keep a separate backup.
 
 Refe checks for stale edits on disk before writing. Simultaneous offline edits on different Macs are not automatically merged. Wait for sync before editing the same reference elsewhere. This early build focuses on still images and small personal libraries.

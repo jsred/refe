@@ -15,13 +15,12 @@ struct RefeApp: App {
                     NSApp.setActivationPolicy(.regular)
                     NSApp.activate(ignoringOtherApps: true)
                     await store.restore()
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(12))
-                        if NSApp.isActive { await store.refresh() }
-                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    Task { await store.refresh() }
+                    store.becameActive()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    Task { await Loader.shared.purge() }
                 }
         }
         .defaultSize(width: 1160, height: 760)
