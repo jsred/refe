@@ -113,8 +113,18 @@ struct Welcome: View {
             Text("Tu biblioteca de referencias visuales.")
                 .font(.title3).foregroundStyle(.secondary).padding(.top, 5)
             HStack(spacing: 12) {
-                Button("Crear biblioteca…") { store.choose(create: true) }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                if let folder = store.cloudFolder {
+                    let exists = FileManager.default.fileExists(atPath: folder.path)
+                    Button {
+                        Task { await store.connect(folder, create: !exists) }
+                    } label: {
+                        Label(exists ? "Abrir en iCloud Drive" : "Crear en iCloud Drive", systemImage: "icloud")
+                    }.buttonStyle(.borderedProminent)
+                    Button("Crear en otra carpeta…") { store.choose(create: true) }
+                } else {
+                    Button("Crear biblioteca…") { store.choose(create: true) }
+                        .buttonStyle(.borderedProminent)
+                }
                 Button("Abrir biblioteca…") { store.choose(create: false) }
             }.controlSize(.large).padding(.vertical, 26).disabled(store.busy)
             Label("Elegí iCloud Drive para usar la misma biblioteca en tus Macs.", systemImage: "icloud")

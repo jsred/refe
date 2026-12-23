@@ -18,7 +18,7 @@ The script builds for the current Mac and signs the app locally. This is a devel
 
 ## First library
 
-1. Choose **Crear biblioteca** and select a parent folder outside your source checkout. Refe creates a new folder named **Refe Library**. Use iCloud Drive if you want to access it from another Mac.
+1. Choose **Crear en iCloud Drive** when available, or select a parent folder outside your source checkout with the folder picker. Refe creates a new folder named **Refe Library**. Use iCloud Drive if you want to access it from another Mac.
 2. Import images from Finder or paste an image with **⇧⌘V**. Refe copies the originals and skips identical files.
 3. Select a reference and choose **Editar detalles**. Add comma-separated tags, the source URL, and a note about the design decision you want to remember.
 4. Search across titles, tags, notes, and sources. Use a project tag to group references. Press **Space** or double-click for a larger preview.

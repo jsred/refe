@@ -65,6 +65,16 @@ enum SectionID: Hashable {
         }
     }
 
+    // Only offer the standard Finder shortcut when macOS confirms a live iCloud folder.
+    // The regular folder picker remains available for custom locations.
+    var cloudFolder: URL? {
+        let fm = FileManager.default
+        let drive = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        guard fm.ubiquityIdentityToken != nil, fm.isUbiquitousItem(at: drive),
+              fm.isWritableFile(atPath: drive.path) else { return nil }
+        return drive.appendingPathComponent("Refe Library", isDirectory: true)
+    }
+
     func choose(create: Bool) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
