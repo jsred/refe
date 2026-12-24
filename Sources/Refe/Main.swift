@@ -8,6 +8,7 @@ import Sparkle
 @main
 struct RefeApp: App {
     @StateObject private var store = Store()
+    @StateObject private var loginItem = LoginItem()
     #if REFE_SPARKLE
     // A packaged build owns one updater. Initialize it only on explicit user action.
     @MainActor private static let updates = SPUStandardUpdaterController(
@@ -27,6 +28,7 @@ struct RefeApp: App {
                     await store.restore()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    loginItem.refresh()
                     store.becameActive()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
@@ -41,6 +43,18 @@ struct RefeApp: App {
                     .disabled(store.busy || store.editing != nil)
             }
             #endif
+            CommandGroup(replacing: .appSettings) {
+                Toggle("Abrir al iniciar sesión", isOn: Binding(
+                    get: { loginItem.isEnabled },
+                    set: { enabled in
+                        do {
+                            try loginItem.setEnabled(enabled)
+                        } catch {
+                            store.message = "No se pudo cambiar la apertura al iniciar sesión. \(error.localizedDescription)"
+                        }
+                    }
+                ))
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Crear biblioteca…") { store.choose(create: true) }.keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Abrir biblioteca…") { store.choose(create: false) }.keyboardShortcut("o")

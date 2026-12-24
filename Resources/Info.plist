@@ -4,8 +4,8 @@
 <dict>
     <key>CFBundleName</key><string>Refe</string>
     <key>CFBundleIdentifier</key><string>com.github.jsred.refe</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.1.0</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>SUFeedURL</key><string>https://github.com/jsred/refe/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>7zRqtjNo4PcPzmnNs4b/OUadHxr8jR+ZhTgR39XqBpc=</string>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
